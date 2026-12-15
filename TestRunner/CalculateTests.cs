@@ -7,6 +7,65 @@ namespace VedAstro.Library.Tests
     public class CalculateTests
     {
         [TestMethod]
+        public void LongitudeMotionRespectsFrameNodesWrapAndStations()
+        {
+            var priorMode = Calculate.Ayanamsa;
+            var priorNodes = Calculate.UseMeanRahuKetu;
+            try
+            {
+                Calculate.Ayanamsa = (int)Ayanamsa.LAHIRI;
+                Calculate.UseMeanRahuKetu = true;
+                var site = new GeoLocation("Mumbai", 72.878, 19.076);
+                var birth = new Time("04:30 15/01/1994 +05:30", site);
+                // Geocentric Skyfield DE440s, astrometric, ecliptic of date, same Lahiri drift.
+                foreach (var (planet, expected) in new[]
+                {
+                    (PlanetName.Sun, 1.0187814), (PlanetName.Moon, 12.5861995),
+                    (PlanetName.Mars, 0.7708731), (PlanetName.Mercury, 1.6857309),
+                    (PlanetName.Jupiter, 0.1249339), (PlanetName.Venus, 1.2577154),
+                    (PlanetName.Saturn, 0.1077981)
+                })
+                {
+                    var rate = Calculate.PlanetSpeed(planet, birth);
+                    Assert.IsTrue(Math.Abs(rate - expected) < 0.0001, $"{planet} {rate}");
+                    Assert.IsTrue(!Calculate.IsPlanetRetrograde(planet, birth));
+                }
+                var rahu = Calculate.PlanetSpeed(PlanetName.Rahu, birth);
+                Assert.IsTrue(rahu < 0);
+                Assert.AreEqual(rahu, Calculate.PlanetSpeed(PlanetName.Ketu, birth));
+                Assert.IsTrue(Calculate.IsPlanetRetrograde(PlanetName.Ketu, birth));
+                Assert.IsTrue(Calculate.PlanetLongitudeMotion(PlanetName.Earth, birth).Speed is null);
+                var aroundZero = new Time("04:10 14/04/1994 +05:30", site);
+                Assert.IsTrue(Math.Abs(Calculate.PlanetSpeed(PlanetName.Sun, aroundZero) - 0.980065) < 0.0001);
+                var reversed = new Time("04:30 20/02/1994 +05:30", site);
+                Assert.IsTrue(Calculate.IsPlanetRetrograde(PlanetName.Mercury, reversed));
+                var nearTurn = new Time("05:50 13/12/2026 +05:30", site);
+                var uncertain = Calculate.PlanetLongitudeMotion(PlanetName.Jupiter, nearTurn);
+                Assert.IsTrue(uncertain.Speed.HasValue && !uncertain.DirectionResolved);
+                var noon = new Time("12:00 13/12/2026 +05:30", site);
+                Assert.IsTrue(Calculate.IsPlanetRetrograde(PlanetName.Jupiter, noon));
+            }
+            finally
+            {
+                Calculate.Ayanamsa = priorMode;
+                Calculate.UseMeanRahuKetu = priorNodes;
+            }
+        }
+
+        [TestMethod]
+        public void MotionCannotUseAnalyticalFallbackOrInvalidBody()
+        {
+            using var eph = new SwissEphNet.SwissEph();
+            var sample = new double[6];
+            var error = "";
+            foreach (var (jd, body) in new[] { (2300000.0, 5), (2451545.0, -1), (double.NaN, 5) })
+            {
+                var result = eph.swe_calc(jd, body, 258, sample, ref error, out var resolved);
+                Assert.IsTrue(result < 0 && !resolved && !double.IsFinite(sample[3]) && error.Length > 0);
+            }
+        }
+
+        [TestMethod]
         public void VenusNinthTransitChecksEleventhForObstruction()
         {
             var location = new GeoLocation("Delhi", 77.21, 28.61);
@@ -1358,6 +1417,76 @@ namespace VedAstro.Library.Tests
             var test9 = Calculate.PlanetRasiD1Sign(PlanetName.Ketu, StandardHoroscope);
             Assert.AreEqual(ZodiacName.Taurus, test9.GetSignName());
 
+        }
+
+        [TestMethod]
+        public void HoraSignUsesHalfOpenHalvesAndExactArcseconds()
+        {
+            // Four successive 15-degree intervals across an odd/even sign pair.
+            var cycle = new[] { ZodiacName.Leo, ZodiacName.Cancer, ZodiacName.Cancer, ZodiacName.Leo };
+            for (int part = 0; part < 24; ++part)
+            {
+                foreach (long offset in new long[] { 0, 1, 53999 })
+                {
+                    long seconds = part * 54000L + offset;
+                    var longitude = new Angle(0, 0, seconds);
+                    var sign = new ZodiacSign((ZodiacName)(part / 2 + 1), new Angle(0, 0, seconds % 108000));
+                    var fromLongitude = Calculate.HoraSignAtLongitude(longitude);
+                    var fromSign = Calculate.HoraSignName(sign);
+                    Assert.AreEqual(cycle[part % 4], fromLongitude.GetSignName());
+                    Assert.AreEqual(new Angle(0, 0, 2 * offset), fromLongitude.GetDegreesInSign());
+                    Assert.AreEqual(fromLongitude.GetSignName(), fromSign.GetSignName());
+                    Assert.AreEqual(fromLongitude.GetDegreesInSign(), fromSign.GetDegreesInSign());
+                }
+            }
+
+            var wrap = Calculate.HoraSignAtLongitude(Angle.Degrees360);
+            Assert.AreEqual(ZodiacName.Leo, wrap.GetSignName());
+            Assert.AreEqual(Angle.Zero, wrap.GetDegreesInSign());
+            var beforeZero = Calculate.HoraSignAtLongitude(new Angle(0, 0, -1L));
+            Assert.AreEqual(ZodiacName.Leo, beforeZero.GetSignName());
+            Assert.AreEqual(new Angle(29, 59, 58L), beforeZero.GetDegreesInSign());
+        }
+
+        [TestMethod]
+        public void HoraFeedsOnlyItsOwnSaptavargajaSlot()
+        {
+            var birth = new Time("04:30 15/01/1994 +05:30", new GeoLocation("Mumbai", 72.878, 19.076));
+            var previousAyanamsa = Calculate.Ayanamsa;
+            var previousMeanNodes = Calculate.UseMeanRahuKetu;
+            try
+            {
+                Calculate.Ayanamsa = (int)Ayanamsa.LAHIRI;
+                Calculate.UseMeanRahuKetu = true;
+                // Expected sums from scoring the seven vargas independently under the existing scale.
+                foreach (var (planet, hora, seconds, drekkana, saptavargaja, shadbala) in new[]
+                {
+                    (PlanetName.Sun,     ZodiacName.Cancer,  5758, ZodiacName.Capricorn,  76.875, 392.06),
+                    (PlanetName.Moon,    ZodiacName.Leo,    48444, ZodiacName.Aquarius,   56.25,  420.94),
+                    (PlanetName.Mars,    ZodiacName.Cancer, 79240, ZodiacName.Leo,       135.0,   376.09),
+                    (PlanetName.Mercury, ZodiacName.Cancer, 56304, ZodiacName.Capricorn, 105.0,   424.30),
+                    (PlanetName.Jupiter, ZodiacName.Cancer, 21198, ZodiacName.Aquarius,   90.0,   406.35),
+                    (PlanetName.Venus,   ZodiacName.Cancer,  2098, ZodiacName.Capricorn, 135.0,   512.95),
+                    (PlanetName.Saturn,  ZodiacName.Leo,    33548, ZodiacName.Aquarius,  105.0,   360.96)
+                })
+                {
+                    var d2 = Calculate.PlanetHoraSigns(planet, birth);
+                    Assert.AreEqual(hora, d2.GetSignName());
+                    Assert.AreEqual(new Angle(0, 0, (long)seconds), d2.GetDegreesInSign());
+                    Assert.AreEqual(drekkana, Calculate.PlanetDrekkanaD3Sign(planet, birth));
+                    Assert.AreEqual(saptavargaja, Calculate.PlanetSaptavargajaBala(planet, birth).ToDouble());
+                    Assert.AreEqual(shadbala, Calculate.PlanetShadbalaPinda(planet, birth).ToDouble());
+                }
+                var lagna = Calculate.HouseHoraSign(HouseName.House1, birth);
+                Assert.AreEqual(ZodiacName.Leo, lagna.GetSignName());
+                Assert.AreEqual(new Angle(12, 34, 6L), lagna.GetDegreesInSign());
+                Assert.AreEqual(455.28, Math.Round(Calculate.HouseStrength(HouseName.House10, birth).ToDouble(), 2));
+            }
+            finally
+            {
+                Calculate.Ayanamsa = previousAyanamsa;
+                Calculate.UseMeanRahuKetu = previousMeanNodes;
+            }
         }
 
         [TestMethod()]

@@ -647,17 +647,36 @@ public class Calculate
 
 	public static ZodiacSign PlanetHoraSigns(PlanetName planetName, Time time)
 	{
-		return DrekkanaSignName(PlanetZodiacSign(planetName, time));
+		return HoraSignAtLongitude(PlanetNirayanaLongitude(planetName, time));
 	}
 
 	public static ZodiacSign HoraSignName(ZodiacSign zodiacSign)
 	{
-		return Vargas.VargasCoreCalculator(zodiacSign, Vargas.HoraTable[zodiacSign.GetSignName()], 2);
+		int signIndex = (int)zodiacSign.GetSignName() - 1;
+		Angle offset = zodiacSign.GetDegreesInSign();
+		if (signIndex < 0 || signIndex >= 12 || offset is null || offset < Angle.Zero || offset.Degrees >= 30)
+			throw new ArgumentOutOfRangeException(nameof(zodiacSign));
+
+		return HoraSignAtLongitude(Angle.FromDegrees(signIndex * 30) + offset);
 	}
 
 	public static ZodiacSign HoraSignAtLongitude(Angle longitude)
 	{
-		return HoraSignName(ZodiacSignAtLongitude(longitude));
+		// Use the original integer arcseconds. Converting through ZodiacSignAtLongitude
+		// can lose one second and assign a sign boundary to the preceding sign.
+		const long circle = 360 * 3600;
+		const long sign = 30 * 3600;
+		const long half = sign / 2;
+		long seconds = (longitude.Degrees % 360) * 3600 + longitude.Minutes * 60 + longitude.Seconds;
+		if (seconds < 0)
+			seconds += circle;
+
+		// Parashari Hora: odd signs start with Leo, even signs with Cancer.
+		// The midpoint belongs to the second half, whose in-sign angle restarts at zero.
+		bool oddSign = (seconds / sign) % 2 == 0;
+		bool firstHalf = seconds % sign < half;
+		ZodiacName hora = oddSign == firstHalf ? ZodiacName.Leo : ZodiacName.Cancer;
+		return new ZodiacSign(hora, new Angle(0, 0, 2 * (seconds % half)));
 	}
 
 	public static ZodiacSign HouseHoraSign(HouseName houseNumber, Time time)
@@ -5636,52 +5655,30 @@ public class Calculate
 		}
 	}
 
+	/// <summary>Signed sidereal longitude rate in degrees/day, before Angle quantization.</summary>
+	public static (double? Speed, bool DirectionResolved) PlanetLongitudeMotion(PlanetName planetName, Time time)
+	{
+		// The legacy mapper defaults unsupported bodies to the Sun.
+		if (!PlanetName.All9Planets.Contains(planetName))
+			return (null, false);
+
+		using var eph = new SwissEph();
+		eph.swe_set_sid_mode(Ayanamsa, 0, 0);
+		const int flags = SwissEph.SEFLG_SWIEPH | SwissEph.SEFLG_SIDEREAL | SwissEph.SEFLG_SPEED;
+		var result = new double[6];
+		string error = "";
+		// Ketu is the opposite node, so its constant 180-degree offset cancels.
+		int body = Tools.VedAstroToSwissEph(planetName);
+		int status = eph.swe_calc(TimeToEphemerisTime(time), body, flags, result, ref error, out bool resolved);
+		if (status < 0 || !double.IsFinite(result[3]))
+			return (null, false);
+		return (result[3], resolved);
+	}
+
 	public static double PlanetSpeed(PlanetName planetName, Time time)
 	{
-		int ipl = 0;
-		int iflag = 258;
-		double[] array = new double[6];
-		string serr = "";
-		SwissEph swissEph = new SwissEph();
-		double tjd = TimeToEphemerisTime(time);
-		if (planetName == PlanetName.Sun)
-		{
-			ipl = 0;
-		}
-		else if (planetName == PlanetName.Moon)
-		{
-			ipl = 1;
-		}
-		else if (planetName == PlanetName.Mars)
-		{
-			ipl = 4;
-		}
-		else if (planetName == PlanetName.Mercury)
-		{
-			ipl = 2;
-		}
-		else if (planetName == PlanetName.Jupiter)
-		{
-			ipl = 5;
-		}
-		else if (planetName == PlanetName.Venus)
-		{
-			ipl = 3;
-		}
-		else if (planetName == PlanetName.Saturn)
-		{
-			ipl = 6;
-		}
-		else if (planetName == PlanetName.Rahu)
-		{
-			ipl = 10;
-		}
-		else if (planetName == PlanetName.Ketu)
-		{
-			ipl = 10;
-		}
-		swissEph.swe_calc(tjd, ipl, iflag, array, ref serr);
-		return array[3];
+		return PlanetLongitudeMotion(planetName, time).Speed
+			?? throw new InvalidOperationException("Planetary speed is unavailable.");
 	}
 
 	public static Constellation ConstellationAtLongitude(Angle planetLongitude)
@@ -7847,31 +7844,10 @@ public class Calculate
 
 	public static bool IsPlanetRetrograde(PlanetName planetName, Time time)
 	{
-		bool result = false;
-		if (planetName.Name == PlanetName.PlanetNameEnum.Sun || planetName.Name == PlanetName.PlanetNameEnum.Moon)
-		{
-			return false;
-		}
-		if (planetName.Name == PlanetName.PlanetNameEnum.Rahu || planetName.Name == PlanetName.PlanetNameEnum.Ketu)
-		{
-			return false;
-		}
-		Angle angle = PlanetNirayanaLongitude(planetName, time);
-		Time time2 = time.AddHours(24.0);
-		Angle angle2 = PlanetNirayanaLongitude(planetName, time2);
-		Time time3 = time.AddHours(48.0);
-		PlanetNirayanaLongitude(planetName, time3);
-		Time time4 = time.AddHours(72.0);
-		PlanetNirayanaLongitude(planetName, time4);
-		if (angle2 <= angle)
-		{
-			result = ((!(angle.TotalDegrees >= 355.0) || !(angle.TotalDegrees <= 360.0) || !(angle2.TotalDegrees >= 0.0) || !(angle2.TotalDegrees <= 5.0)) ? true : false);
-		}
-		if (angle2 >= angle)
-		{
-			result = ((angle.TotalDegrees >= 0.0 && angle.TotalDegrees <= 5.0 && angle2.TotalDegrees >= 355.0 && angle2.TotalDegrees <= 0.0) ? true : false);
-		}
-		return result;
+		var motion = PlanetLongitudeMotion(planetName, time);
+		if (!motion.DirectionResolved)
+			throw new InvalidOperationException("Planetary direction is unresolved.");
+		return motion.Speed < 0;
 	}
 
 	public static bool IsPlanetCombust()

@@ -148,72 +148,109 @@ public class SwissEphShim : ISwissEphShim
     public int swe_calc(double julDayEt, int swissPlanet, int iflag,
                         double[] results, ref string errMsg)
     {
+        return swe_calc(julDayEt, swissPlanet, iflag, results, ref errMsg, out _);
+    }
+
+    // A finite derivative can still be too close to a reversal to infer direction.
+    public int swe_calc(double julDayEt, int swissPlanet, int iflag, double[] results,
+                        ref string errMsg, out bool directionResolved)
+    {
+        directionResolved = false;
+        bool withSpeed = (iflag & SEFLG_SPEED) != 0;
         try
         {
-            double jdTdb = julDayEt;
-
-            double longitude, latitude, distance;
-
-            if (swissPlanet == SE_MEAN_NODE)
+            var center = Position(julDayEt, swissPlanet, iflag, withSpeed);
+            (results[0], results[1], results[2]) = center;
+            results[3] = results[4] = results[5] = 0;
+            if (withSpeed)
             {
-                longitude = CoordinateTransforms.MeanLunarNodeLongitude(jdTdb);
-                latitude = 0.0;
-                distance = 0.0;
-            }
-            else if (swissPlanet == SE_TRUE_NODE)
-            {
-                EnsureSpkLoaded();
-                longitude = CoordinateTransforms.TrueLunarNodeLongitude(_spk, jdTdb);
-                latitude = 0.0;
-                distance = 0.0;
-            }
-            else if (!SwePlanetToNaif.TryGetValue(swissPlanet, out int naifCode))
-            {
-                errMsg = $"Unsupported planet index: {swissPlanet}";
-                return -1;
-            }
-            else
-            {
-                try
-                {
-                    EnsureSpkLoaded();
-                    (longitude, latitude, distance) =
-                        CoordinateTransforms.GeocentricEcliptic(_spk!, naifCode, jdTdb);
-                    LastCalculationUsedFallback = false;
-                    LastFallbackWarning = null;
-                }
-                catch (Exception spkEx)
-                {
-                    LastCalculationUsedFallback = true;
-                    LastFallbackWarning = $"[WARNING: OUT_OF_HIGH_PRECISION_RANGE] Date (JD {jdTdb:F2}) is outside JPL DE440s ephemeris coverage (1849-01-01 to 2150-01-01). Using analytical Keplerian fallback with degraded precision (~1-10 arcmin). Reason: {spkEx.Message}";
-                    Console.Error.WriteLine(LastFallbackWarning);
+                // Compare central differences at two scales. Use the actual elapsed
+                // Julian days and apply the same frame transformation to each epoch.
+                const double hour = 1.0 / 24.0;
+                var wide = Rates(hour);
+                var fine = Rates(hour / 4);
+                results[3] = fine.Longitude;
+                results[4] = fine.Latitude;
+                results[5] = fine.Distance;
 
-                    (longitude, latitude, distance) =
-                        CoordinateTransforms.AnalyticalGeocentricEcliptic(swissPlanet, jdTdb);
-                }
+                // Retain the rate but withhold direction at a turn inside the
+                // samples or when the change of interval could change the sign.
+                int sign = Math.Sign(fine.Longitude);
+                directionResolved = sign != 0 &&
+                    Math.Sign(wide.Before) == sign && Math.Sign(wide.After) == sign &&
+                    Math.Sign(fine.Before) == sign && Math.Sign(fine.After) == sign &&
+                    Math.Abs(fine.Longitude - wide.Longitude) < Math.Abs(fine.Longitude);
             }
-
-            bool sidereal = _siderealMode || (iflag & SEFLG_SIDEREAL) != 0;
-            if (sidereal)
-            {
-                longitude = Ayanamsa.TropicalToSidereal(longitude, jdTdb, _sidMode);
-            }
-
-            results[0] = longitude;
-            results[1] = latitude;
-            results[2] = distance;
-            results[3] = 0.0;
-            results[4] = 0.0;
-            results[5] = 0.0;
 
             errMsg = "";
             return 0;
+
+            (double Longitude, double Latitude, double Distance, double Before, double After) Rates(double h)
+            {
+                double t0 = julDayEt - h, t1 = julDayEt + h;
+                var left = Position(t0, swissPlanet, iflag, true);
+                var right = Position(t1, swissPlanet, iflag, true);
+                double before = Math.IEEERemainder(center.Longitude - left.Longitude, 360);
+                double after = Math.IEEERemainder(right.Longitude - center.Longitude, 360);
+                return ((before + after) / (t1 - t0),
+                        (right.Latitude - left.Latitude) / (t1 - t0),
+                        (right.Distance - left.Distance) / (t1 - t0), before, after);
+            }
         }
         catch (Exception ex)
         {
+            if (withSpeed && results.Length >= 6)
+                results[3] = results[4] = results[5] = double.NaN;
             errMsg = ex.Message;
             return -1;
         }
+    }
+
+    private (double Longitude, double Latitude, double Distance) Position(
+        double jdTdb, int swissPlanet, int iflag, bool requireEphemeris)
+    {
+        if (!double.IsFinite(jdTdb)) throw new ArgumentOutOfRangeException(nameof(jdTdb));
+        double longitude, latitude = 0, distance = 0;
+        if (swissPlanet == SE_MEAN_NODE)
+        {
+            longitude = CoordinateTransforms.MeanLunarNodeLongitude(jdTdb);
+        }
+        else if (swissPlanet == SE_TRUE_NODE)
+        {
+            EnsureSpkLoaded();
+            longitude = CoordinateTransforms.TrueLunarNodeLongitude(_spk, jdTdb, requireEphemeris);
+        }
+        else if (!SwePlanetToNaif.TryGetValue(swissPlanet, out int naifCode))
+        {
+            throw new ArgumentOutOfRangeException(nameof(swissPlanet), $"Unsupported planet index: {swissPlanet}");
+        }
+        else
+        {
+            try
+            {
+                EnsureSpkLoaded();
+                (longitude, latitude, distance) =
+                    CoordinateTransforms.GeocentricEcliptic(_spk!, naifCode, jdTdb, requireEphemeris);
+                LastCalculationUsedFallback = false;
+                LastFallbackWarning = null;
+            }
+            catch (Exception spkEx) when (!requireEphemeris)
+            {
+                // Preserve the historical approximation for position-only requests.
+                // Never infer a velocity from degraded or mixed ephemerides.
+                LastCalculationUsedFallback = true;
+                LastFallbackWarning = $"[WARNING: OUT_OF_HIGH_PRECISION_RANGE] Date (JD {jdTdb:F2}) is outside JPL DE440s ephemeris coverage (1849-01-01 to 2150-01-01). Using analytical Keplerian fallback with degraded precision (~1-10 arcmin). Reason: {spkEx.Message}";
+                Console.Error.WriteLine(LastFallbackWarning);
+                (longitude, latitude, distance) =
+                    CoordinateTransforms.AnalyticalGeocentricEcliptic(swissPlanet, jdTdb);
+            }
+        }
+
+        if (_siderealMode || (iflag & SEFLG_SIDEREAL) != 0)
+            longitude = Ayanamsa.TropicalToSidereal(longitude, jdTdb, _sidMode);
+        if (!double.IsFinite(longitude) || !double.IsFinite(latitude) || !double.IsFinite(distance))
+            throw new ArithmeticException("Non-finite ephemeris sample.");
+        return (longitude, latitude, distance);
     }
 
     /// <summary>

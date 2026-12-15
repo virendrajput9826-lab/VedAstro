@@ -147,7 +147,7 @@ public static class CoordinateTransforms
     /// <param name="jdTdb">Julian Day TDB</param>
     /// <returns>(longitude_deg, latitude_deg, distance_au)</returns>
     public static (double Longitude, double Latitude, double Distance) GeocentricEcliptic(
-        SpkReader spk, int targetNaif, double jdTdb)
+        SpkReader spk, int targetNaif, double jdTdb, bool requireEphemeris = false)
     {
         // Get Earth position relative to SSB
         var (embX, embY, embZ) = spk.GetPosition(SpkReader.EARTH_MOON_BARYCENTER, 0, jdTdb);
@@ -162,7 +162,7 @@ public static class CoordinateTransforms
             earthY = embY + eY;
             earthZ = embZ + eZ;
         }
-        catch
+        catch when (!requireEphemeris)
         {
             // Fallback: Earth ~ EMB (introduces ~4670 km error, <0.01 deg for outer planets)
             earthX = embX;
@@ -250,7 +250,7 @@ public static class CoordinateTransforms
     /// from Moon's state vector (h = r x v, n = k x h).
     /// Otherwise uses the 16-term Meeus / ELP-2000 periodic perturbation formula.
     /// </summary>
-    public static double TrueLunarNodeLongitude(SpkReader? spk, double jdTdb)
+    public static double TrueLunarNodeLongitude(SpkReader? spk, double jdTdb, bool requireEphemeris = false)
     {
         if (spk != null)
         {
@@ -286,12 +286,13 @@ public static class CoordinateTransforms
                 double nodeLon = Math.Atan2(hxEcl, -hyEcl) * 180.0 / Math.PI;
                 return NormalizeDeg(nodeLon);
             }
-            catch
+            catch when (!requireEphemeris)
             {
                 // Fallback to Meeus analytical series
             }
         }
 
+        if (requireEphemeris) throw new InvalidOperationException("True node ephemeris unavailable.");
         return AnalyticalTrueLunarNodeLongitude(jdTdb);
     }
 
