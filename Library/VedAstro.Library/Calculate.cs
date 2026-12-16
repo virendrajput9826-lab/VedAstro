@@ -5684,22 +5684,19 @@ public class Calculate
 
 	public static Constellation ConstellationAtLongitude(Angle planetLongitude)
 	{
-		return CacheManager.GetCache(new CacheKey("ConstellationAtLongitude", planetLongitude, Ayanamsa), _constellationAtLongitude);
-		Constellation _constellationAtLongitude()
+		// Compute directly. The legacy hash-only cache aliases -1 arcsecond and zero.
+		if (planetLongitude == null)
 		{
-			if (planetLongitude == null)
-			{
-				return Constellation.Empty;
-			}
-			// Angle stores integer arcseconds. Avoid a second truncation through fractional minutes.
-			const long circle = 360L * 3600;
-			const long span = circle / 27;
-			long seconds = planetLongitude.Degrees * 3600 + planetLongitude.Minutes * 60 + planetLongitude.Seconds;
-			long normalized = (seconds % circle + circle) % circle;
-			long elapsed = normalized % span;
-			return new Constellation((int)(normalized / span) + 1, (int)(elapsed / (span / 4)) + 1,
-				new Angle(0.0, 0.0, elapsed));
+			return Constellation.Empty;
 		}
+		// Angle stores integer arcseconds. Avoid a second truncation through fractional minutes.
+		const long circle = 360L * 3600;
+		const long span = circle / 27;
+		long seconds = planetLongitude.Degrees * 3600 + planetLongitude.Minutes * 60 + planetLongitude.Seconds;
+		long normalized = (seconds % circle + circle) % circle;
+		long elapsed = normalized % span;
+		return new Constellation((int)(normalized / span) + 1, (int)(elapsed / (span / 4)) + 1,
+			new Angle(0.0, 0.0, elapsed));
 	}
 
 	public static ZodiacSign ZodiacSignAtLongitude(Angle longitude)
