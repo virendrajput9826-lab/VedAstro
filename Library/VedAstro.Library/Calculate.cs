@@ -4612,19 +4612,20 @@ public class Calculate
 	{
 		double num = PlanetIshtaScore(planet, birthTime);
 		double num2 = PlanetKashtaScore(planet, birthTime);
-		return (num > num2) ? 1 : (-1);
+		return num.CompareTo(num2);
 	}
 
 	public static double PlanetIshtaKashtaScoreDegree(PlanetName planet, Time birthTime)
 	{
 		double num = PlanetIshtaScore(planet, birthTime);
 		double num2 = PlanetKashtaScore(planet, birthTime);
-		bool num3 = num > num2;
-		double num4 = (num3 ? num : num2);
-		double num5 = Math.Abs(num - num2) / num4 * 100.0;
-		double num6 = 0.0;
-		num6 = ((!num3) ? num5.Remap(0.0, 100.0, -4.0, 0.0) : num5.Remap(0.0, 100.0, 0.0, 4.0));
-		return Math.Round(num6, 3);
+		return SignedPhalaDegree(num, num2);
+	}
+
+	internal static double SignedPhalaDegree(double ishta, double kashta)
+	{
+		double scale = Math.Max(ishta, kashta);
+		return scale == 0 ? 0 : Math.Round(4.0 * (ishta - kashta) / scale, 3);
 	}
 
 	public static double PlanetKashtaScore(PlanetName planet, Time birthTime)
@@ -5690,22 +5691,14 @@ public class Calculate
 			{
 				return Constellation.Empty;
 			}
-			if (planetLongitude.TotalDegrees < 0.0)
-			{
-				planetLongitude = Angle.FromDegrees(360.0 + planetLongitude.TotalDegrees);
-			}
-			double num = planetLongitude.TotalMinutes / 800.0;
-			int num2 = (int)Math.Ceiling(num);
-			if (num2 == 0)
-			{
-				num2 = 1;
-			}
-			double num3 = num - Math.Floor(num);
-			int quarter = ((num3 >= 0.0 && num3 < 0.25) ? 1 : ((num3 >= 0.25 && num3 < 0.5) ? 2 : ((num3 >= 0.5 && num3 < 0.75) ? 3 : ((num3 >= 0.75 && num3 <= 1.0) ? 4 : 0))));
-			double num4 = num3 * 800.0;
-			Angle degreeInConstellation = new Angle(0.0, num4, 0L);
-			Constellation constellation = default(Constellation);
-			return (num4 != 0.0) ? new Constellation(num2, quarter, degreeInConstellation) : new Constellation(num2 + 1, quarter, degreeInConstellation);
+			// Angle stores integer arcseconds. Avoid a second truncation through fractional minutes.
+			const long circle = 360L * 3600;
+			const long span = circle / 27;
+			long seconds = planetLongitude.Degrees * 3600 + planetLongitude.Minutes * 60 + planetLongitude.Seconds;
+			long normalized = (seconds % circle + circle) % circle;
+			long elapsed = normalized % span;
+			return new Constellation((int)(normalized / span) + 1, (int)(elapsed / (span / 4)) + 1,
+				new Angle(0.0, 0.0, elapsed));
 		}
 	}
 
@@ -7761,7 +7754,8 @@ public class Calculate
 
 	public static Shashtiamsa SunChestaBala(Time inputTime)
 	{
-		double num = (PlanetSayanaLatitude(PlanetName.Sun, inputTime) + Angle.Degrees90).TotalDegrees;
+		// Raman, Graha and Bhava Balas §136. Special value for Ishta/Kashta only.
+		double num = (PlanetSayanaLongitude(PlanetName.Sun, inputTime).TotalDegrees + 90.0) % 360.0;
 		if (num > 180.0)
 		{
 			num = 360.0 - num;
