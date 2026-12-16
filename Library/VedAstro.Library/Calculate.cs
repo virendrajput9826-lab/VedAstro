@@ -4461,8 +4461,8 @@ public class Calculate
 		bool num = planetName == PlanetName.Rahu || planetName == PlanetName.Ketu;
 		HouseName house = HousePlanetOccupies(planetName, time);
 		PlanetToSignRelationship num2 = ((!num) ? PlanetRelationshipWithHouse(house, planetName, time) : PlanetToSignRelationship.Empty);
-		bool flag = num2 == PlanetToSignRelationship.EnemyVarga;
-		bool flag2 = num2 == PlanetToSignRelationship.BitterEnemyVarga;
+		bool flag = num2 == PlanetToSignRelationship.FriendVarga;
+		bool flag2 = num2 == PlanetToSignRelationship.BestFriendVarga;
 		if (flag | flag2)
 		{
 			return true;
